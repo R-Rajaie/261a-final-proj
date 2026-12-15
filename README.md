@@ -9,8 +9,9 @@ This project uses logistic regression to ask whether early objectives in ranked 
 ## Project structure
 
 ```
-261a final proj/
+261a-final-proj/
 ├── README.md
+├── 261a-final-proj.Rproj      R project file (open this in RStudio)
 ├── .gitignore
 └── analysis/
     ├── extract_objectives.py     Reads the raw match + timeline JSON and writes one row per game
@@ -27,7 +28,7 @@ This project uses logistic regression to ask whether early objectives in ranked 
 The report only needs `analysis/output/objectives15.csv`, which is included. To render it:
 
 1. Install the R packages `tidyverse` and `knitr`, and a TeX distribution for the PDF (for example, run `tinytex::install_tinytex()` in R).
-2. Open `analysis/report/objectives_gold.qmd` in RStudio and click Render, or run `quarto render analysis/report/objectives_gold.qmd` from the project folder.
+2. Open `261a-final-proj.Rproj` in RStudio, then open `analysis/report/objectives_gold.qmd` and click Render (or run `quarto render analysis/report/objectives_gold.qmd` from the project folder).
 
 To rebuild the dataset from scratch:
 
