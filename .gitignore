@@ -1,0 +1,15 @@
+# R session files
+.RData
+.Rhistory
+.Rproj.user/
+
+# Quarto render byproducts
+analysis/report/*_files/
+analysis/report/*.tex
+analysis/report/*.log
+analysis/report/*.html
+analysis/report/*.rmarkdown
+
+# Python
+__pycache__/
+*.pyc

@@ -1,0 +1,320 @@
+---
+title: "Are Objectives Worth More Than Their Gold? Early Objectives and Win Probability in Ranked League of Legends"
+subtitle: "MATH 261A Project 2"
+author: "Ryan Rajaie"
+thanks: "Project repository available at: https://github.com/R-Rajaie/261a-final-proj"
+date: 2026-12-14
+date-format: long
+abstract: "In League of Legends, teams that take early objectives such as dragons and the first tower tend to win, but objectives also pay gold, and teams that are already ahead are more likely to take them. Using 21,026 ranked solo/duo games from the Riot Games API, I fit logistic regressions of the blue team's win on its gold lead at 15 minutes and on the dragons, Voidgrubs and first tower each team had taken by then. On their own, all three objectives are strongly associated with winning, but most of that association disappears once the gold lead is in the model. At a fixed gold lead, each dragon is worth about as much as an extra 700 gold, Voidgrubs add very little, and taking the first tower is associated with slightly lower odds of winning. Adding gold-by-objective interactions did not improve the model, so there is no evidence that an objective is worth more to a team that is behind or ahead."
+format: pdf
+bibliography: references.bib
+number-sections: true
+fig-pos: "H"
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| include: false
+# load libraries: tidyverse for data wrangling + plots, knitr for tables
+library(tidyverse)
+library(knitr)
+
+# one row per ranked game, made by analysis/extract_objectives.py from the
+# raw match and timeline files
+raw <- read.csv("../output/objectives15.csv")
+```
+
+```{r}
+#| include: false
+# cleaning. flag each reason a game gets dropped so the data section can
+# report the counts
+n_raw <- nrow(raw)
+n_other_queue <- sum(raw$queueId != 420)  # 420 = ranked solo/duo
+is_q <- raw$queueId == 420
+is_remake <- raw$earlySurrender == "True"
+# games have to still be going at 15:00 for the 15-minute snapshot to exist
+is_short <- !(raw$hasFrame15 == 1 & raw$gameDuration > 900)
+n_remake <- sum(is_q & is_remake)
+n_short <- sum(is_q & !is_remake & is_short)
+
+games <- raw |>
+  filter(is_q, !is_remake, !is_short) |>
+  mutate(
+    gold_k = gold15 / 1000,                  # gold lead at 15:00 in thousands
+    G = gold_k - mean(gold_k),               # centered version used in the models
+    minutes = gameDuration / 60,
+    rank = factor(rankBucket, levels = c("low", "mid", "high", "elite")),
+    patchMajor = as.integer(sub("\\..*", "", gameVersion))
+  )
+n <- nrow(games)
+pct_season16 <- 100 * mean(games$patchMajor == 16)
+gold_mean <- mean(games$gold_k)
+```
+
+```{r}
+#| include: false
+# the four models from the proposal
+f0 <- blueWin ~ G
+f1 <- blueWin ~ dragons15 + grubs15 + tower15
+f2 <- blueWin ~ G + dragons15 + grubs15 + tower15
+f3 <- blueWin ~ G * (dragons15 + grubs15 + tower15)
+m0 <- glm(f0, family = binomial, data = games)
+m1 <- glm(f1, family = binomial, data = games)
+m2 <- glm(f2, family = binomial, data = games)
+m3 <- glm(f3, family = binomial, data = games)
+
+# 5-fold cross-validation: brier score (mse of predicted probability vs 0/1
+# outcome) and accuracy at a 0.5 cutoff, same folds for every model
+set.seed(261)
+fold <- sample(rep(1:5, length.out = n))
+cv <- function(f) {
+  p <- numeric(n)
+  for (k in 1:5) {
+    fit <- glm(f, family = binomial, data = games[fold != k, ])
+    p[fold == k] <- predict(fit, games[fold == k, ], type = "response")
+  }
+  c(brier = mean((games$blueWin - p)^2), acc = mean((p > 0.5) == games$blueWin))
+}
+cv_res <- sapply(list(f0, f1, f2, f3), cv)
+
+# likelihood ratio test of the interactions (M2 vs M3)
+lrt <- anova(m2, m3, test = "Chisq")
+lrt_p <- lrt$`Pr(>Chi)`[2]
+
+# quadratic check for gold: does G^2 add anything to M2?
+mq <- glm(blueWin ~ G + I(G^2) + dragons15 + grubs15 + tower15,
+          family = binomial, data = games)
+quad_p <- summary(mq)$coefficients["I(G^2)", 4]
+
+# variance inflation factors for M2's predictors, done by hand:
+# regress each predictor on the others, VIF = 1 / (1 - R^2)
+X <- games[, c("G", "dragons15", "grubs15", "tower15")]
+vif <- sapply(names(X), function(v) {
+  1 / (1 - summary(lm(reformulate(setdiff(names(X), v), v), data = X))$r.squared)
+})
+
+# coefficients pulled out for the text
+b2 <- coef(m2)
+b1 <- coef(m1)
+gold_equiv <- 1000 * b2[c("dragons15", "grubs15", "tower15")] / b2["G"]
+p_m3 <- summary(m3)$coefficients[6:8, 4]
+
+# refit M2 inside each rank group (does over-sampling high ranks matter?)
+by_rank <- games |>
+  group_by(rank) |>
+  group_modify(~ {
+    fit <- glm(f2, family = binomial, data = .x)
+    tibble(n = nrow(.x), gold = coef(fit)["G"], dragon = coef(fit)["dragons15"],
+           grub = coef(fit)["grubs15"], tower = coef(fit)["tower15"])
+  }) |>
+  ungroup()
+```
+
+# Introduction
+
+In League of Legends [@league_of_legends], two teams of five players compete to destroy the other team's base. Players earn gold by killing computer-controlled minions and monsters, killing enemy champions and destroying enemy structures, and they spend it on items that make their champions stronger. The map also holds "objectives" that either team can take. Dragons give the team that kills them a permanent bonus that stacks over the game, Voidgrubs help a team destroy towers, and destroying the game's first tower pays extra gold. All of them also pay gold directly.
+
+Teams that take early objectives win much more often, and players and commentators often talk about objectives as if they decide games. The raw win rates, however, mix two effects. Objectives pay gold, so part of their apparent value is the gold itself. Teams that are already ahead also find objectives easier to take, so an objective may reflect an existing lead rather than create one. A regression that includes the gold lead can separate these effects. In my first project [@rajaie2026] I used the same data source to study how one champion turns gold into damage. Here I work at the team level and ask two questions: after controlling for a team's gold lead at 15 minutes, are early objectives still associated with winning, and does an objective's value depend on whether the team taking it is ahead or behind?
+
+I answer these questions with logistic regressions of the blue team's win on its gold lead at 15 minutes and on the dragons, Voidgrubs and first tower each team had taken by then, using `r format(n, big.mark = ",")` ranked games. Controlling for gold reduces every objective's coefficient. Dragons remain clearly associated with winning, with each one worth about as much as `r round(gold_equiv["dragons15"], -1)` gold of lead, while Voidgrubs add little and the first tower is associated with a slightly lower chance of winning than its gold would suggest. Interactions between gold and objectives did not improve the model. The remainder of this paper is structured as follows: @sec-data describes the data, @sec-methods presents the models, @sec-results presents the results, and @sec-discussion discusses the findings and some weaknesses.
+
+# Data {#sec-data}
+
+## Source and collection
+
+The data come from the Riot Games Match-V5 API [@riot_match_v5], provided to registered developers under Riot's API policies [@riot_api_policies]. The collection script from my first project sampled ranked players in three regions (North America, Europe West and Korea) and four rank groups, low (Iron to Silver), mid (Gold to Platinum), high (Emerald to Diamond) and elite (Master to Challenger), and downloaded each player's 20 most recent ranked solo/duo matches, 21,860 in total. For this project I also used each match's *timeline*, which records every player's gold once per minute and a time-stamped log of kills, monsters and destroyed buildings. A Python script in the repository builds one row per game from the match and its timeline. `r 21860 - n_raw` matches had no timeline and were skipped, leaving `r format(n_raw, big.mark = ",")`. Each game is labelled with the rank group of the player it was downloaded for. Because the same number of players was sampled per group, high and elite games are over-represented relative to the player population. Most games (`r round(pct_season16)`%) were played in the 2026 season (patch 16).
+
+## Observational units and cleaning
+
+The observational unit is one game, recorded from the blue team's point of view, so the two teams in a game are not counted as separate observations. Every predictor is "blue minus red", so a positive value means blue is ahead. `r if (n_other_queue == 0) "All" else paste("All but", n_other_queue, "of the")` `r format(n_raw, big.mark = ",")` games are ranked solo/duo games (Riot queue 420). I removed `r n_remake` games that ended in a remake (an early vote to cancel the match, usually because a player never connected) and `r n_short` games that ended at or before 15:00, for which the 15-minute snapshot does not exist. The final dataset has `r format(n, big.mark = ",")` games.
+
+## Variables
+
+All objective counts use events with a timestamp at or before 15:00, and gold uses the timeline snapshot taken at 15:00.
+
+-   **Win** (`blueWin`, the response) is 1 if the blue team won and 0 otherwise. Blue won `r round(100 * mean(games$blueWin), 1)`% of games.
+-   **Gold lead** (`gold15`) is the blue team's total gold minus the red team's total gold at 15:00, in thousands. It includes every source of gold, including the gold paid by objectives.
+-   **Dragons** (`dragons15`) is the number of dragons blue killed before 15:00 minus the number red killed. In these games it ranges from −2 to 2.
+-   **Voidgrubs** (`grubs15`) is the number of Voidgrubs blue killed before 15:00 minus the number red killed. They appear in groups of three, so most games are at −3 or 3.
+-   **First tower** (`tower15`) is +1 if blue destroyed the game's first tower before 15:00, −1 if red did, and 0 if no tower fell before 15:00.
+
+Rift Heralds were taken before 15:00 in only `r sum(games$heralds15 != 0)` games, so I leave them out. All variables are recorded automatically by Riot's game server, so data-entry error is not a concern. Gold, however, is only recorded once a minute, so the gold lead is a snapshot at exactly 15:00 rather than an average over the early game.
+
+```{r}
+#| label: fig-gold
+#| fig-cap: "Blue team win rate by its gold lead at 15 minutes, in bins of 1,000 gold (points), for 21,026 ranked games. Point size shows the number of games in each bin; bins with fewer than 50 games are not shown. The win rate rises from near 0 to near 1 in an S-shape, the pattern a logistic regression describes."
+#| fig-height: 2.2
+games |>
+  mutate(bin = round(gold_k)) |>
+  group_by(bin) |>
+  summarise(win = mean(blueWin), games = n()) |>
+  filter(games >= 50) |>
+  ggplot(aes(x = bin, y = win)) +
+  geom_hline(yintercept = 0.5, linetype = "dashed", colour = "grey60") +
+  geom_point(aes(size = games), colour = "grey30") +
+  scale_size_area(max_size = 3.5, name = "Games") +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+  labs(x = "Blue gold lead at 15:00 (thousands)", y = "Blue win rate") +
+  theme_classic()
+```
+
+@fig-gold shows that gold at 15 minutes is a strong predictor on its own. The team ahead in gold at 15:00 won `r round(100 * mean((games$gold15 > 0) == (games$blueWin == 1)), 1)`% of the games. The mean gold lead is essentially zero (`r round(1000 * gold_mean)` gold), and its standard deviation is `r format(round(1000 * sd(games$gold_k)), big.mark = ",")` gold.
+
+```{r}
+#| label: tbl-obj
+#| tbl-cap: "Objectives taken before 15:00 and the blue team's win rate. For each objective, the share of games where blue took more of it than red (ahead), the same number (even) or fewer (behind), and blue's win rate in each case."
+obj_row <- function(x, name) {
+  grp <- list(x > 0, x == 0, x < 0)
+  tibble(Objective = name,
+         `% of games (ahead / even / behind)` = paste(sapply(grp, \(g) round(100 * mean(g))), collapse = " / "),
+         `Blue win % (ahead / even / behind)` = paste(sapply(grp, \(g) round(100 * mean(games$blueWin[g]))), collapse = " / "))
+}
+bind_rows(obj_row(games$dragons15, "Dragons"), obj_row(games$grubs15, "Voidgrubs"),
+          obj_row(games$tower15, "First tower")) |>
+  kable(align = "lcc")
+```
+
+@tbl-obj shows the unadjusted relationship between each objective and winning. For dragons and the first tower, blue's win rate is about 40 percentage points higher when blue is ahead in the objective than when it is behind. For Voidgrubs the difference is smaller. These comparisons do not account for gold, which is the purpose of the models in @sec-methods.
+
+An alternative data source is Riot's end-of-game match summary, which my first project used. It only reports totals for the whole game, so it cannot describe the state of a game at a fixed time before the result is known.
+
+# Methods {#sec-methods}
+
+## Model
+
+Because the response is binary, I use multiple logistic regression, a generalized linear model [@kutner2005, Ch. 14; @gelman2020, Ch. 13], with the blue team's win as the response and the gold lead and objective differences as predictors. Let $Y_i$ equal 1 if blue won game $i$ and 0 otherwise. The final model, M2, assumes that the $Y_i$ are independent Bernoulli random variables with $E(Y_i) = \pi_i$, where
+
+$$\mathrm{logit}(\pi_i) = \log\left(\frac{\pi_i}{1 - \pi_i}\right) = \beta_0 + \beta_1 G_i + \beta_2 D_i + \beta_3 V_i + \beta_4 T_i, \qquad i = 1, \dots, n.$$
+
+Here $n =$ `r format(n, big.mark = ",")`, $\pi_i$ is the probability that blue wins game $i$, $G_i$ is blue's gold lead at 15:00 in thousands of gold minus its sample mean (so that $G_i = 0$ is a game with an average gold lead), $D_i$ is the dragon difference, $V_i$ is the Voidgrub difference, and $T_i$ is the first tower indicator, each defined in @sec-data. The model is linear on the log-odds (logit) scale, and the probability itself is $\pi_i = \exp(\eta_i)/(1 + \exp(\eta_i))$, where $\eta_i$ is the right-hand side of the equation. Unlike linear regression, the model has no additive error term: all of the randomness comes from the Bernoulli distribution of $Y_i$.
+
+Each slope $\beta_k$ is the expected change in the log-odds of a blue win given a unit increase in its predictor, holding all other predictors constant. Equivalently, a unit increase multiplies the odds of a blue win, $\pi_i/(1-\pi_i)$, by $\exp(\beta_k)$, so $\exp(\beta_k)$ is an odds ratio. For example, $\exp(\beta_2)$ compares the odds of winning for a team with one more dragon than another team that has the same gold lead and the same Voidgrub and first tower values. $\beta_0$ is the log-odds of a blue win in a game with an average gold lead and no objective difference.
+
+To put objectives in the same units as gold, I call $1000 \times \beta_k / \beta_1$ ($k = 2, 3, 4$) the *gold equivalent* of objective $k$: the gold lead associated with the same change in log-odds as one unit of the objective. Because gold at 15:00 already includes the gold an objective paid, this measures what an objective is worth beyond the gold it pays.
+
+## Alternative models
+
+I compare M2 against three alternatives:
+
+-   **M0 (gold only):** $\beta_0 + \beta_1 G_i$, which measures how well the gold lead predicts the winner by itself.
+-   **M1 (objectives only):** $\beta_0 + \beta_2 D_i + \beta_3 V_i + \beta_4 T_i$, which corresponds to the common claim that objectives win games.
+-   **M3 (interactions):** M2 plus the products $G_i D_i$, $G_i V_i$ and $G_i T_i$, with coefficients $\beta_5$, $\beta_6$ and $\beta_7$. In M3, the effect of a dragon on the log-odds is $\beta_2 + \beta_5 G_i$, so it can grow or shrink with the gold lead. A negative $\beta_5$ would mean dragons matter more to teams that are behind (a comeback tool), and a positive one that they matter more to teams that are ahead.
+
+## Estimation, inference and model selection
+
+I estimate the coefficients by maximum likelihood [@kutner2005, Ch. 14], writing $\widehat{\beta}_k$ for the estimate of $\beta_k$ and $\mathrm{SE}(\widehat{\beta}_k)$ for its estimated standard error. An approximate 95% confidence interval for $\beta_k$ is $\widehat{\beta}_k \pm z_{0.975}\,\mathrm{SE}(\widehat{\beta}_k)$, and exponentiating both endpoints gives a confidence interval for the odds ratio $\exp(\beta_k)$. To test $H_0: \beta_k = 0$ against $H_A: \beta_k \neq 0$, I use the Wald statistic $z^* = \widehat{\beta}_k / \mathrm{SE}(\widehat{\beta}_k)$, which is approximately standard normal under $H_0$, with a type I error rate of $\alpha = 0.05$. The tests on $\beta_2$, $\beta_3$ and $\beta_4$ in M2 answer the first research question, whether each objective is associated with winning once the gold lead is held constant. The tests on $\beta_5$, $\beta_6$ and $\beta_7$ in M3 answer the second, whether an objective's association with winning depends on the gold lead. Since M2 is M3 with $\beta_5 = \beta_6 = \beta_7 = 0$, I also test the three interactions together with a likelihood ratio test, which compares the residual deviance of M2 with that of M3. Under $H_0$, the drop in deviance approximately follows a $\chi^2$ distribution with 3 degrees of freedom.
+
+Since logistic regression has no additive errors, $R^2$ is not available as a measure of fit. Instead, I compare the four models by their residual deviance, $-2$ times the maximized log-likelihood (lower means a better fit), by the Akaike information criterion (AIC), which adds a penalty of 2 for each parameter (lower is better), and by 5-fold cross-validation. In cross-validation, the games are split at random into five groups and each is predicted by a model fit on the other four. I score the out-of-sample predictions with the Brier score, $\frac{1}{n}\sum_{i=1}^{n}(Y_i - \widehat{\pi}_i)^2$, the mean squared error between the predicted probability $\widehat{\pi}_i$ and the 0/1 outcome, and with classification accuracy using a cutoff of $\widehat{\pi}_i = 0.5$. I choose the final model on AIC, cross-validated performance and interpretability.
+
+## Assumptions
+
+Following @gelman2020 [Ch. 11], the most important assumptions are validity (gold at 15:00 and objectives before 15:00 measure the early game only) and representativeness (higher ranks are over-sampled, which matters only if the coefficients differ by rank, so I refit M2 within each rank group). Logistic regression also assumes the log-odds are linear in each predictor, which I check for gold, the only continuous predictor, by adding $G_i^2$ to M2 and testing its coefficient, and that outcomes are independent. Each game appears once, but games downloaded for the same sampled player share that player, so the standard errors may be somewhat too small. Finally, gold and objectives are correlated by design, so I check multicollinearity with variance inflation factors (VIFs), where values above about 5 to 10 signal unstable estimates [@kutner2005, Ch. 10]. Centering $G_i$ also reduces the correlation between gold and the interactions in M3.
+
+## Software
+
+I performed the analysis in R [@R_language]. The raw JSON files were read with a Python script, and the data were processed and plotted with the `tidyverse` [@tidyverse]. I fit the models with R's `glm()` function using the binomial family. The report was written in Quarto.
+
+# Results {#sec-results}
+
+## Model comparison
+
+```{r}
+#| label: tbl-compare
+#| tbl-cap: "Comparison of the four candidate models. Residual deviance and AIC are computed on all 21,026 games (lower is better for both). The Brier score (lower is better) and accuracy come from 5-fold cross-validation, so each game is predicted by a model that did not use it."
+tibble(
+  Model = c("M0: gold only", "M1: objectives only", "M2: gold + objectives",
+            "M3: M2 + gold × objective"),
+  Parameters = c(2, 4, 5, 8),
+  `Residual deviance` = round(c(deviance(m0), deviance(m1), deviance(m2), deviance(m3)), 1),
+  AIC = round(c(AIC(m0), AIC(m1), AIC(m2), AIC(m3)), 1),
+  `CV Brier score` = round(cv_res["brier", ], 4),
+  `CV accuracy` = paste0(round(100 * cv_res["acc", ], 1), "%")
+) |>
+  kable()
+```
+
+@tbl-compare compares the four models. The objectives-only model M1 fits worst, with an AIC about `r format(round(AIC(m1) - AIC(m0), -1), big.mark = ",")` higher than the gold-only model M0, and it also has the worst cross-validated Brier score and accuracy. Adding the objectives to the gold lead (M2) lowers the AIC by `r round(AIC(m0) - AIC(m2))` relative to M0 and slightly improves both cross-validated measures. Adding the interactions (M3) raises the AIC by about `r round(AIC(m3) - AIC(m2))` and does not change the cross-validated scores. I therefore use M2 as the final model.
+
+## Fitted model
+
+```{r}
+#| label: tbl-coef
+#| tbl-cap: "Estimated coefficients of the final model M2 (n = 21,026). Estimates are on the log-odds scale. The odds ratio is the factor by which the odds of a blue win are multiplied for a one-unit increase in the predictor with the others held fixed. The gold equivalent is the gold lead (in gold) with the same effect as one unit of the objective."
+s2 <- summary(m2)$coefficients
+ci <- confint.default(m2)   # wald 95% intervals
+tibble(
+  Term = c("Intercept", "Gold lead (1,000s)", "Dragons",
+           "Voidgrubs", "First tower"),
+  Estimate = round(s2[, 1], 3),
+  SE = round(s2[, 2], 3),
+  z = round(s2[, 3], 1),
+  p = ifelse(s2[, 4] < 0.001, "<0.001", sprintf("%.3f", s2[, 4])),
+  `Odds ratio (95% CI)` = sprintf("%.2f (%.2f, %.2f)", exp(s2[, 1]), exp(ci[, 1]), exp(ci[, 2])),
+  `Gold equiv.` = c("", "", paste0(round(gold_equiv)))
+) |>
+  kable(align = "lrrrrrr")
+```
+
+@tbl-coef shows the estimates for M2. Holding the objective differences constant, each additional 1,000 gold of lead at 15:00 multiplies the estimated odds of a blue win by `r round(exp(b2["G"]), 2)`. Holding the gold lead constant, the Wald tests reject $H_0: \beta_k = 0$ at $\alpha = 0.05$ for all three objectives ($p < 0.001$ for each). The three objectives differ, however, in size and direction.
+
+Each additional dragon multiplies the estimated odds of winning by `r round(exp(b2["dragons15"]), 2)`, the same change as an extra `r round(gold_equiv["dragons15"], -1)` gold of lead. The 95% confidence interval for this odds ratio is `r sprintf("(%.2f, %.2f)", exp(confint.default(m2)["dragons15", 1]), exp(confint.default(m2)["dragons15", 2]))`. Intervals built this way contain the true odds ratio in about 95% of repeated samples, and this one lies entirely above 1. Since the gold a dragon pays is already part of the gold lead, this is value the dragon carries beyond its gold. One Voidgrub is worth about `r round(gold_equiv["grubs15"])` gold beyond its own gold, or about `r round(3 * gold_equiv["grubs15"], -1)` for a group of three, so Voidgrubs are worth little more than the gold they pay. The first tower has a negative coefficient: at the same gold lead, a team that took it is slightly less likely to win than a team that did not, by the equivalent of about `r abs(round(gold_equiv["tower15"], -1))` gold. The first tower is therefore worth a little less than its gold.
+
+```{r}
+#| label: fig-shrink
+#| fig-cap: "Estimated objective coefficients (log-odds of a blue win per unit, with 95% confidence intervals) without controlling for gold (M1, open circles) and with the gold lead at 15:00 in the model (M2, filled circles). The dashed line marks no effect. Every coefficient shrinks once gold is included, and the first tower changes sign."
+#| fig-height: 2.0
+coef_df <- function(m, label) {
+  s <- summary(m)$coefficients[c("dragons15", "grubs15", "tower15"), ]
+  tibble(term = c("Dragon difference", "Voidgrub difference", "First tower"),
+         est = s[, 1], se = s[, 2], model = label)
+}
+bind_rows(coef_df(m1, "M1: objectives only"), coef_df(m2, "M2: with gold lead")) |>
+  mutate(term = fct_rev(fct_inorder(term))) |>
+  ggplot(aes(x = est, y = term, shape = model)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey60") +
+  geom_pointrange(aes(xmin = est - 1.96 * se, xmax = est + 1.96 * se),
+                  position = position_dodge(width = 0.5), size = 0.3) +
+  scale_shape_manual(values = c(1, 16), name = NULL) +
+  labs(x = "Coefficient (change in log-odds per unit)", y = NULL) +
+  theme_classic() +
+  theme(legend.position = "bottom")
+```
+
+@fig-shrink compares the objective coefficients with and without the gold lead. Without gold, the first tower has the largest coefficient (`r round(b1["tower15"], 2)`), but with gold included it falls to `r round(b2["tower15"], 2)`. The dragon coefficient falls from `r round(b1["dragons15"], 2)` to `r round(b2["dragons15"], 2)` and the Voidgrub coefficient from `r round(b1["grubs15"], 3)` to `r round(b2["grubs15"], 3)`. In relative terms the dragon coefficient shrinks the least, which is why dragons are the only objective with a substantial value beyond their gold.
+
+```{r}
+#| include: false
+p_even <- predict(m2, newdata = tibble(G = -gold_mean, dragons15 = c(-2, 2),
+                                       grubs15 = 0, tower15 = 0), type = "response")
+```
+
+On the probability scale, at an even gold lead and with no other objective difference, M2 gives a team two dragons ahead a `r round(100 * p_even[2])`% chance of winning, compared with `r round(100 * p_even[1])`% for a team two dragons behind.
+
+## Interactions
+
+None of the three interaction terms in M3 is significant (p-values `r paste(sprintf("%.2f", p_m3), collapse = ", ")` for dragons, Voidgrubs and the first tower), and the likelihood ratio test of all three together gives $p =$ `r round(lrt_p, 2)`. I fail to reject $H_0: \beta_5 = \beta_6 = \beta_7 = 0$, so on the log-odds scale an objective is worth about the same to a team that is behind as to one that is ahead.
+
+## Assumption checks
+
+Adding $G_i^2$ to M2 gives a coefficient that is not significant ($p =$ `r round(quad_p, 2)`), so the log-odds of winning are close to linear in the gold lead, consistent with the smooth S-shape in @fig-gold. The VIFs for M2 are `r paste(sprintf("%.2f", vif), collapse = ", ")` for gold, dragons, Voidgrubs and the first tower. The largest is for gold, which is correlated with the first tower (correlation `r round(cor(games$G, games$tower15), 2)`), but all are well below the usual thresholds, so collinearity does not make the estimates unstable.
+
+Refitting M2 separately in each rank group gives similar gold coefficients (`r paste(sprintf("%.2f", by_rank$gold), collapse = ", ")` from low to elite) and dragon coefficients (`r paste(sprintf("%.2f", by_rank$dragon), collapse = ", ")`), and a negative first tower coefficient in every group, so over-sampling the higher ranks does not drive the main results.
+
+# Discussion {#sec-discussion}
+
+This project asked whether early objectives in ranked League of Legends are associated with winning beyond the gold lead that comes with them. In `r format(n, big.mark = ",")` games, objectives alone predicted the winner much worse than the gold lead alone, and including the gold lead removed most of their association with winning. The final model, with the gold lead and the three objectives but no interactions, had the lowest AIC and predicted held-out games slightly better than the gold lead alone.
+
+Once the gold lead is controlled for, the objectives differ. Dragons are still worth about `r round(gold_equiv["dragons15"], -1)` gold each. A likely reason is that dragon bonuses are permanent and build toward a larger bonus later in the game, which the gold lead at 15:00 does not capture. A group of three Voidgrubs is worth only about `r round(3 * gold_equiv["grubs15"], -1)` gold beyond its own gold. The first tower is the least expected result, since at the same gold lead the team that took it is slightly less likely to win. One possible explanation is that the first tower pays a large one-time bounty, so a gold lead that includes it overstates a team's advantage compared with an equal lead built from kills and minions. The difference is small, about `r abs(round(gold_equiv["tower15"], -1))` gold, but it has the same sign in every rank group. I found no evidence that objectives are worth more to teams that are behind or ahead.
+
+This study has several limitations. The data are observational, so the coefficients describe associations rather than the effect of taking an objective. A team that takes dragons may also be stronger in ways the model does not measure, such as having champions that become stronger later in the game. Games downloaded for the same sampled player are not independent, so the standard errors are probably somewhat too small, although the main effects are far from zero. The 15-minute cutoff is a single and somewhat arbitrary choice, the model does not distinguish between dragon types, and Riot changes objectives from patch to patch, so the estimates describe recent patches rather than the game in general.
+
+Future work could repeat the analysis at 10, 15 and 20 minutes to see when the gold lead stops summarizing the game, add dragon types and team composition to separate the value of a dragon from the strength of the team that takes it, and use a mixed-effects model with a random effect for each sampled player to account for dependence between games.
+
+# Use of large language models {.unnumbered}
+
+Anthropic's Claude (Claude Opus 5.5) was used throughout this project, and the workflow was as follows. Claude helped narrow the research question and drafted the project proposal, which I edited and submitted. For the analysis, Claude wrote the Python script that extracts the variables from the raw match and timeline files, ran it on my laptop, and wrote the R code in this report, including the models, cross-validation, figures and tables; I reviewed the code and the results. Claude also generated a full first draft of the text of this report, which I then revised. The data collection script was written for my first project.
+
+# References
