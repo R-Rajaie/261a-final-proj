@@ -4,7 +4,7 @@
 **Date of submission:** December 14, 2026
 **Course:** MATH 261A (Regression Theory and Methods), Project 2
 
-This project uses logistic regression to ask whether early objectives in ranked League of Legends (dragons, Voidgrubs and the first tower) are associated with winning beyond the gold lead they come with. The data are 21,026 ranked solo/duo games collected from the Riot Games API. The report source is `analysis/report/objectives_gold.qmd` and the rendered report is `analysis/report/objectives_gold.pdf`.
+This project uses logistic regression to assess whether the advantages early objectives give in ranked League of Legends (dragons, Voidgrubs and the first tower) are associated with winning beyond the gold they already give. The data are 21,026 ranked solo/duo games collected from the Riot Games API. The report source is `analysis/report/objectives_gold.qmd` and the rendered report is `analysis/report/objectives_gold.pdf`.
 
 ## Project structure
 
