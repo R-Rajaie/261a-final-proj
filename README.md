@@ -39,7 +39,7 @@ Match histories change over time, so a new download will not reproduce the exact
 
 ## Data source and license
 
-The data come from the Riot Games API (Match-V5 match and timeline endpoints) and are subject to the [Riot Developer Portal policies](https://developer.riotgames.com/policies/general) and API terms of use. Raw match and timeline files are not redistributed in this repository. The included CSV contains only game-level team differences (gold, objectives, outcome) and match metadata, with no player account identifiers.
+The data comes from the Riot Games API (Match-V5 match and timeline endpoints) and are subject to the [Riot Developer Portal policies](https://developer.riotgames.com/policies/general) and API terms of use. Raw match and timeline files are not redistributed in this repository. The included CSV contains only game-level team differences (gold, objectives, outcome) and match metadata, with no player account identifiers.
 
 This project isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
 
