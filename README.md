@@ -45,4 +45,4 @@ This project isn't endorsed by Riot Games and doesn't reflect the views or opini
 
 ## Use of external resources
 
-Anthropic's Claude (Claude Opus 5.5) was used throughout this project. Claude helped narrow the research question and drafted the project proposal, which I edited and submitted. Claude wrote the Python extraction script (`analysis/extract_objectives.py`) and ran it on my laptop, and wrote the R code in the report (models, cross-validation, tables and figures), which I reviewed. Claude also generated a full first draft of the report text, which I then revised. The data collection scripts were written for Project 1.
+I used Anthropic’s Claude (Opus 5.5) to write the Python script that extracted variables from the raw match and timeline files and the R code for the analysis, strictly adhering to an outline I wrote of the statistical methods as well as figures and tables it should create. It also helped revise both the proposal and final paper, both of which I drafted myself.
